@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Как расстояние в 56 байтов повлияло на распаковку LZ4 в Blood · Глеб Орлиогло</title>
+<meta name="description" content="Почему декодер на Blood ускорился в восемь раз на одном блоке LZ4 и где его обошёл Rust. Сравнение с Rattle, Go и C на Ryzen 9 5900X.">
+<link rel="canonical" href="https://glebvmx.github.io/blog-ru/articles/blood-lz4/">
+<link rel="alternate" type="application/rss+xml" href="/blog-ru/index.xml" title="Статьи">
+<meta property="og:title" content="Как расстояние в 56 байтов повлияло на распаковку LZ4 в Blood">
+<meta property="og:description" content="Почему декодер на Blood ускорился в восемь раз на одном блоке LZ4 и где его обошёл Rust. Сравнение с Rattle, Go и C на Ryzen 9 5900X.">
+<meta property="og:url" content="https://glebvmx.github.io/blog-ru/articles/blood-lz4/">
+<meta property="og:image" content="https://glebvmx.github.io/blog-ru/og/ru-articles-blood-lz4-.png">
+<link rel="icon" href="/blog-ru/favicon.svg">
+<link rel="stylesheet" href="/blog-ru/site.css">
+<script src="/blog-ru/theme.js"></script>
+
+</head>
+<body>
+<header><div class="wrap bar"><a href="/blog-ru/">Глеб Орлиогло</a><nav aria-label="Разделы"><a href="/blog-ru/index.xml">RSS</a> <a href="https://glebvmx.github.io/articles/blood-lz4/" lang="en">English</a> <button id="theme" hidden>Тема</button></nav></div></header>
+<main class="wrap page journal" id="main">
+<article>
+    <h1>Как расстояние в 56 байтов повлияло на распаковку LZ4 в Blood</h1>
+    <p class="intro">Почему декодер на Blood ускорился в восемь раз на одном блоке LZ4 и где его обошёл Rust. Сравнение с Rattle, Go и C на Ryzen 9 5900X.</p>
+
+      <div class="byline"><a href="/about/">Глеб Орлиогло</a> · Опубликовано <time datetime="2026-12-29">29 дек. 2026 г.</time> · 4 мин чтения</div>
+
+    <div class="prose"><p>Сжатый блок занимал 4 194 байта. После распаковки получился ровно один мебибайт. Почти весь результат дала одна команда в потоке данных. Отступить на 56 байтов назад и скопировать оттуда 1 048 500 байтов. В первом опубликованном замере Go справился с этим блоком в 8,86 раза быстрее Blood.</p>
+<p><a href="https://github.com/glebvmx/blood-lz4">Декодер на Blood</a> вырос из самостоятельной реализации <a href="https://github.com/glebvmx/rattle-rnd/tree/v0.1.5">rattle-rnd v0.1.5</a>. Вызывающий код передаёт буфер и получает число записанных байтов. Самое интересное начинается, когда копирование догоняет собственную запись.</p>
+<h2 id="откуда-берётся-восьмая-буква">Байт, который повторяет сам себя</h2>
+<p>Для примера хватит десяти байтов.</p>
+<pre><code>13 41 01 00
+50 42 43 44 45 46
+</code></pre>
+<p>Токен <code>13</code> означает один литерал и семь байтов из уже распакованных данных. Литерал здесь — буква <code>A</code>. Расстояние равно единице, поэтому в начале копирования доступен всего один байт. Последняя последовательность дописывает <code>BCDEF</code>.</p>
+<pre><code>A → AA → AAA → …
+  → AAAAAAAA
+  → AAAAAAAABCDEF
+</code></pre>
+<p>Если сразу прочесть семь байтов, шесть из них окажутся старым содержимым буфера. При расстоянии в один байт можно просто заполнить весь участок одной буквой. На расстоянии 56 байтов уже хватает истории для копирования по 32 байта за шаг. Тут процессор начал ждать завершения собственных записей.</p>
+<h2 id="почему-после-оптимизации-json-замедлился">Куда попадает чтение</h2>
+<p><a href="https://github.com/glebvmx/blood-lz4/blob/v0.1.0/docs/results.md">Первый эксперимент</a> сильно ускорил длинные повторы, но распаковка блока JSON замедлилась с 502 до 653 микросекунд. Отдельная ветка для коротких совпадений сократила это время до 110 микросекунд. У выпущенного декодера распаковка смешанной выборки Silesia всё ещё занимала в 23 раза больше времени, чем распаковка блока с повторением одного байта. Чтобы разобраться в причинах, пришлось посмотреть, откуда именно процессор читает данные.</p>
+<p>Пусть следующая запись начинается с байта 128. Две предыдущие записи по 32 байта заняли участки 64–95 и 96–127. Следующее чтение забирает байты с 72-го по 103-й. Ему нужны части обеих записей. Если увеличить расстояние до 64, чтение точно совпадёт с одной предыдущей записью.</p>
+<p>На совпадении длиной 65 536 байтов исходный декодер Blood показал 6 190 МиБ/с при расстоянии 56 и 19 617 МиБ/с при расстоянии 64. В <a href="https://github.com/glebvmx/blood-lz4/blob/v0.1.1/results/v0.1.1/codegen/controls-blood.txt">старом цикле</a> уже были векторные инструкции. Ассемблерный декодер Go отодвигал источник чтения на расстояние, кратное периоду. Даже обычная версия на Go могла удваивать размер уже скопированного префикса.</p>
+<p>В обновлённом цикле Blood из 56 байтов истории последовательно получаются 112, 224, 448 и 896. Теперь читать можно почти на килобайт позади места записи. Фаза повторяющегося рисунка сохраняется. На Ryzen 9 5900X частота аппаратного события, связанного с ожиданием предыдущих записей, снизилась с 0,0374 до 0,000045 на выходной байт. Это подтверждает гипотезу, хотя счётчик не показывает, сколько тактов потеряла конкретная инструкция.</p>
+<p>Одно только копирование вперёд из заполненного префикса дало ускорение в 7,42 раза. Весь <a href="https://github.com/glebvmx/blood-lz4/blob/v0.1.1/docs/performance.ru.md">набор изменений v0.1.1</a> дал 8,31 раза в парных замерах с прогревом. При первом вызове в новом процессе выигрыш составил всего 1,50 раза. А блок нулей размером в один кибибайт стал распаковываться медленнее. Время выросло с 28,1 до 33,6 наносекунды. На коротком блоке заметна даже стоимость вызова отдельной функции для разворачивания совпадения.</p>
+<h2 id="шесть-вариантов-на-одних-и-тех-же-байтах">Что добавил к сравнению Rust</h2>
+<p>В <a href="https://github.com/glebvmx/blood-lz4/blob/v0.1.2/docs/rust.ru.md">исследовании v0.1.2</a> появился Rust с библиотекой <a href="https://github.com/glebvmx/blood-lz4/blob/v0.1.2/bench/rust/main.rs">lz4_flex 1.0.1</a>. В исходниках библиотеки запрещён небезопасный код Rust. При перекрытии и расстоянии от 16 байтов она тоже удваивает скопированный префикс. На прежнем блоке с повторениями Blood показал 54 911 МиБ/с, Rust — 53 875. Отдельный парный замер не выявил явного победителя. В общем сравнении пяти языков Go достиг 94 926 МиБ/с.</p>
+<p>Что происходит на границе в 16 байтов? Для одного совпадения длиной 65 536 байтов <a href="https://github.com/glebvmx/blood-lz4/blob/v0.1.2/results/v0.1.2/offsets/summary.csv">сдвиг источника на один байт</a> изменил медиану Rust с 1 853 МиБ/с при расстоянии 15 до 73 172 при расстоянии 16. При меньшем расстоянии работает побайтовый цикл. Оба входа синтетические, а у медленного варианта большой разброс. На блоках с тысячами коротких совпадений картина другая.</p>
+<p>В выборке Silesia собраны фрагменты двенадцати файлов. В одном блоке 53 171 последовательность. Перекрываются меньше 0,3% совпадений. Для остальных важны затраты на чтение длин, проверку границ и короткие копирования.</p>
+<figure class="lz-panel">
+  <figcaption>Silesia · 1 МиБ · медиана в МиБ/с</figcaption>
+
+    <div class="lz-rate"><span>Blood</span><strong>4 337</strong></div>
+    <svg width="100%" height="10" viewBox="0 0 5600 10" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="5600" height="10" fill="var(--line)"></rect>
+      <rect width="4337" height="10" fill="var(--blue)"></rect>
+    </svg>
+
+    <div class="lz-rate"><span>Blood Strict</span><strong>4 297</strong></div>
+    <svg width="100%" height="10" viewBox="0 0 5600 10" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="5600" height="10" fill="var(--line)"></rect>
+      <rect width="4297" height="10" fill="var(--blue)"></rect>
+    </svg>
+
+    <div class="lz-rate"><span>Rattle</span><strong>4 727</strong></div>
+    <svg width="100%" height="10" viewBox="0 0 5600 10" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="5600" height="10" fill="var(--line)"></rect>
+      <rect width="4727" height="10" fill="var(--muted)"></rect>
+    </svg>
+
+    <div class="lz-rate"><span>Rattle Strict</span><strong>4 714</strong></div>
+    <svg width="100%" height="10" viewBox="0 0 5600 10" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="5600" height="10" fill="var(--line)"></rect>
+      <rect width="4714" height="10" fill="var(--muted)"></rect>
+    </svg>
+
+    <div class="lz-rate"><span>Go · pierrec/lz4</span><strong>5 416</strong></div>
+    <svg width="100%" height="10" viewBox="0 0 5600 10" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="5600" height="10" fill="var(--line)"></rect>
+      <rect width="5416" height="10" fill="var(--muted)"></rect>
+    </svg>
+
+    <div class="lz-rate"><span>C · liblz4</span><strong>5 159</strong></div>
+    <svg width="100%" height="10" viewBox="0 0 5600 10" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="5600" height="10" fill="var(--line)"></rect>
+      <rect width="5159" height="10" fill="var(--muted)"></rect>
+    </svg>
+
+    <div class="lz-rate"><span>Rust · lz4_flex</span><strong>4 638</strong></div>
+    <svg width="100%" height="10" viewBox="0 0 5600 10" preserveAspectRatio="none" aria-hidden="true">
+      <rect width="5600" height="10" fill="var(--line)"></rect>
+      <rect width="4638" height="10" fill="var(--muted)"></rect>
+    </svg>
+
+  <p>По 30 замеров в отдельных процессах. На этом блоке впереди Go. В обычном режиме Blood уступил Rust около 6,5%.</p>
+</figure>
+
+<p>Из 48 блоков индивидуальные 95-процентные интервалы парных замеров показали преимущество Rust на 21 блоке, Blood — на 17. Ещё на десяти интервал включал равенство. Поправки на множественные сравнения не было. На блоках по одному мебибайту Rust выиграл у Blood на логах и Silesia, а Blood у Rust — на JSON. Результаты относятся к конкретным библиотекам и сборкам компиляторов.</p>
+<h2 id="что-удалось-проверить">Что осталось за пределами таймера</h2>
+<p>Для каждой из семи конфигураций на каждом блоке запускалось по 30 отдельных процессов с привязкой к одному логическому CPU. Внутри измеряемого цикла декодер переиспользовал буфер и накапливал контрольную сумму. Чтение файлов, запуск процесса и прогрев в замер не входили. Нагрузка на машине меняла результаты даже у одинаковых бинарников. Поэтому в <a href="https://github.com/glebvmx/blood-lz4/tree/v0.1.2/results/v0.1.2">исходных данных</a> есть отдельные пары со случайным порядком запуска.</p>
+<p>У Blood и Rattle есть ещё режим Strict. Он проверяет длину последних литералов и позицию последнего совпадения. На всех 2 423 тестовых входах Rust и Blood Normal совпали, включая решения об отказе. При выборе декодера для сервиса полезно выяснить, сколько реальных блоков похожи на одно длинное совпадение, а сколько — на те самые 53 171 последовательность. <a href="https://github.com/glebvmx/blood-lz4/blob/v0.1.2/docs/rust-method.md">Инструкция по воспроизведению</a> описывает тот же эксперимент.</p>
+</div>
+    <aside><h2>По теме</h2><a href="/blog-ru/articles/rattle-decode-into/">Декодер LZ4 на Rattle — один буфер для многих блоков <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a><a href="/blog-ru/articles/rattle-strict-lz4/">Два блока LZ4, один результат. Почему один из них неверен? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a></aside>
+  </article>
+</main>
+<footer><div class="wrap"><span>© Глеб Орлиогло</span><a href="https://github.com/glebvmx">GitHub</a></div></footer>
+</body>
+</html>

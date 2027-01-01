@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Инженерные заметки · Глеб Орлиогло</title>
+<meta name="description" content="Глеб Орлиогло о системном программировании, сетях и формальной верификации.">
+<link rel="canonical" href="https://glebvmx.github.io/blog-ru/">
+<link rel="alternate" type="application/rss+xml" href="/blog-ru/index.xml" title="Статьи">
+<meta property="og:title" content="Инженерные заметки">
+<meta property="og:description" content="Глеб Орлиогло о системном программировании, сетях и формальной верификации.">
+<meta property="og:url" content="https://glebvmx.github.io/blog-ru/">
+
+<link rel="icon" href="/blog-ru/favicon.svg">
+<link rel="stylesheet" href="/blog-ru/site.css">
+<script src="/blog-ru/theme.js"></script>
+
+</head>
+<body>
+<header><div class="wrap bar"><a href="/blog-ru/">Глеб Орлиогло</a><nav aria-label="Разделы"><a href="/blog-ru/index.xml">RSS</a> <a href="https://glebvmx.github.io/" lang="en">English</a> <button id="theme" hidden>Тема</button></nav></div></header>
+<main class="wrap page journal" id="main">
+<h1>Инженерные заметки</h1><p>Системное программирование, сети и формальная верификация.</p><h2>Эксперименты</h2><ul class="journal-list"><li><a href="/blog-ru/articles/rattle-lz4-forwarding/">Как декодер LZ4 на Rattle ускорился в 9,7 раза на блоке с повторами</a><p>Почему загрузка 32 байтов заставляла процессор ждать две записи. Что показали счётчики Ryzen 9 5900X и как AnTT проверил новый цикл копирования.</p></li>
+<li><a href="/blog-ru/articles/blood-lz4/">Как расстояние в 56 байтов повлияло на распаковку LZ4 в Blood</a><p>Почему декодер на Blood ускорился в восемь раз на одном блоке LZ4 и где его обошёл Rust. Сравнение с Rattle, Go и C на Ryzen 9 5900X.</p></li>
+<li><a href="/blog-ru/articles/rattle-strict-lz4/">Два блока LZ4, один результат. Почему один из них неверен?</a><p>Два блока распаковываются в одни и те же 13 байт. Строгий декодер принимает только один. Разница видна, если проследить, откуда взялась вторая буква A.</p></li>
+<li><a href="/blog-ru/articles/rattle-decode-into/">Декодер LZ4 на Rattle — один буфер для многих блоков</a><p>В памяти остались два байта от прошлого блока. Могут ли они попасть в результат следующего вызова? Разбор decode_into, доказательства в AnTT и замеров на Ryzen 9 5900X.</p></li>
+<li><a href="/blog-ru/articles/why-ctx/">Как CTX сохраняет инженерный контекст между сессиями ИИ-агентов</a><p>Исправление уже в коде, а выпуск по-прежнему заблокирован. CTX связывает решение с ревизией задачи и конкретными строками в Git.</p></li>
+<li><a href="/blog-ru/articles/evaluating-llms/">Восемь LLM на задачах DevOps. Gemma 4 26B на одной Tesla V100</a><p>Восемь программ на Go прошли сборку. Две упали при запуске. Как LLM Bench проверяет ответы и что показали два эксперимента с Gemma.</p></li>
+</ul><h2>Архив языка Qedran</h2><ul class="journal-list"><li><a href="/blog-ru/articles/what-is-rattler-lang/">Что такое Rattler Lang?</a><p>На примере Rattler разбираем, как сравнение двух списков может пройти после сбоя обеих команд и как воспроизвести эту ошибку без сборки компилятора.</p></li>
+<li><a href="/blog-ru/articles/rattler-antt/">Как Rattler проверяет программы с помощью AnTT</a><p>На примере exprc проследим путь от арифметического выражения до четырёх байтов вывода в Linux и выясним, где заканчивается действие доказательства.</p></li>
+<li><a href="/blog-ru/articles/rattler-rattle-rust/">Rattler, Rattle и Rust — устройство языка и проверка программ</a><p>Разбираем функцию максимума для двух байтов. Что гарантирует тип, как Rattle задаёт результат в контракте и где искать доказательство на AnTT в репозитории Rattler.</p></li></ul>
+</main>
+<footer><div class="wrap"><span>© Глеб Орлиогло</span><a href="https://github.com/glebvmx">GitHub</a></div></footer>
+</body>
+</html>

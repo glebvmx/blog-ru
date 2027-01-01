@@ -1,0 +1,296 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Восемь LLM на задачах DevOps. Gemma 4 26B на одной Tesla V100 · Глеб Орлиогло</title>
+<meta name="description" content="Восемь программ на Go прошли сборку. Две упали при запуске. Как LLM Bench проверяет ответы и что показали два эксперимента с Gemma.">
+<link rel="canonical" href="https://glebvmx.github.io/blog-ru/articles/evaluating-llms/">
+<link rel="alternate" type="application/rss+xml" href="/blog-ru/index.xml" title="Статьи">
+<meta property="og:title" content="Восемь LLM на задачах DevOps. Gemma 4 26B на одной Tesla V100">
+<meta property="og:description" content="Восемь программ на Go прошли сборку. Две упали при запуске. Как LLM Bench проверяет ответы и что показали два эксперимента с Gemma.">
+<meta property="og:url" content="https://glebvmx.github.io/blog-ru/articles/evaluating-llms/">
+<meta property="og:image" content="https://glebvmx.github.io/blog-ru/og/ru-articles-evaluating-llms-.png">
+<link rel="icon" href="/blog-ru/favicon.svg">
+<link rel="stylesheet" href="/blog-ru/site.css">
+<script src="/blog-ru/theme.js"></script>
+
+</head>
+<body>
+<header><div class="wrap bar"><a href="/blog-ru/">Глеб Орлиогло</a><nav aria-label="Разделы"><a href="/blog-ru/index.xml">RSS</a> <a href="https://glebvmx.github.io/articles/evaluating-llms/" lang="en">English</a> <button id="theme" hidden>Тема</button></nav></div></header>
+<main class="wrap page journal" id="main">
+<article>
+    <h1>Восемь LLM на задачах DevOps. Gemma 4 26B на одной Tesla V100</h1>
+    <p class="intro">Восемь программ на Go прошли сборку. Две упали при запуске. Как LLM Bench проверяет ответы и что показали два эксперимента с Gemma.</p>
+
+      <div class="byline"><a href="/about/">Глеб Орлиогло</a> · Опубликовано <time datetime="2026-09-15">15 сент. 2026 г.</time> · 7 мин чтения · Обновлено 30 дек. 2026 г.</div>
+
+    <div class="prose"><p>Я попросил восемь моделей написать одну и ту же программу на Go. Три воркера берут из канала числа от 1 до 9 и возвращают их квадраты. Программа должна напечатать результаты по возрастанию и завершиться. Если бы я остановился на сборке, все восемь решений получили бы зачёт.</p>
+<figure class="bench-chart">
+  <figcaption>Пул воркеров на Go · путь восьми решений</figcaption>
+  <ol class="bench-flow">
+    <li><strong>8/8</strong><span>Форматирование и анализ</span><code>gofmt · go vet</code></li>
+    <li><strong>8/8</strong><span>Сборка</span><code>go build</code></li>
+    <li><strong>6/8</strong><span>Завершились без ошибки</span><code>2 блокировки</code></li>
+  </ol>
+</figure>
+
+<p>При запуске среда выполнения Go обнаружила взаимную блокировку в решениях gpt-oss-20b и Qwen3 30B A3B. Оба ответа прошли статический анализ. Именно такие ошибки и ловит <a href="/projects/llm-bench/">LLM Bench</a>, когда запускает собранную программу.</p>
+<h2 id="где-остановились-воркеры">Где остановились воркеры</h2>
+<p>В обоих решениях главная горутина пыталась отправить все девять заданий до чтения первого результата. Оба канала были без буфера. В упрощённом виде код выглядел так.</p>
+<pre><code>for n := 1; n &lt;= 9; n++ {
+    jobs &lt;- n
+}
+close(jobs)
+for x := range results {
+    squares = append(squares, x)
+}
+</code></pre>
+<p>Три воркера получают по числу. Каждый пытается отправить квадрат в канал <code>results</code> и ждёт читателя. Главная горутина в этот момент пытается передать четвёртое задание. Принять его некому. До цикла чтения результатов программа так и не доходит.</p>
+<p>Один из способов разорвать этот круг — поручить выдачу заданий отдельной горутине. Главная горутина сразу начинает читать результаты. После завершения воркеров ещё одна горутина закрывает <code>results</code>.</p>
+<p>Запуск выявил блокировку. Чтобы проверить, что все девять квадратов напечатаны ровно один раз и в нужном порядке, нужен отдельный тест вывода.</p>
+<h2 id="как-выбрать-проверку">Что проверяют инструменты</h2>
+<p>В <strong>43 из 70 заданий</strong> основного набора модель должна написать код или конфигурацию. Для каждого извлечённого блока LLM Bench создаёт отдельный контейнер без сети. Файловая система образа доступна только для чтения. Временные файлы живут до конца проверки.</p>
+<ul>
+<li><strong>15 программ на Go.</strong> <code>gofmt</code> форматирует файл, <code>go vet</code> ищет подозрительные конструкции, <code>go build</code> собирает программу. На исполнение отводится 15 секунд. Для быстрой сортировки валидатор дополнительно ищет в выводе последовательность <code>1 2 5 5 6 9</code>. У большинства задач такой проверки нет.</li>
+<li><strong>14 конфигураций Terraform.</strong> Команда <code>terraform init -backend=false</code> использует локальное зеркало провайдеров. Затем идут <code>terraform fmt -check</code> и <code>terraform validate</code>. Замечание по стилю даёт предупреждение. Планирование и создание ресурсов в облаке в проверку не входят.</li>
+<li><strong>14 манифестов Kubernetes.</strong> Каждый YAML-документ проходит две проверки схемы. Бенчмарк работает без доступа к кластеру.</li>
+</ul>
+<h3 id="почему-terraform-отклонил-три-подсети">Почему Terraform отклонил три подсети</h3>
+<p>В задании <code>terraform_subnet</code> требовалось описать подсеть AWS и получить идентификатор VPC из переменной. Все три модели Qwen сослались на <code>var.vpc_id</code>, но пропустили объявление входной переменной. В самостоятельной конфигурации хватило бы такого объявления.</p>
+<pre><code>variable &quot;vpc_id&quot; {
+  type = string
+}
+</code></pre>
+<p>В существующем модуле объявление могло бы лежать в соседнем файле. Бенчмарк проверял присланную конфигурацию целиком. В трёх случаях ошибку обнаружил <code>terraform validate</code>.</p>
+<h2 id="одна-задача-и-две-возможные-ошибки">Две ошибки в одном поле Kubernetes</h2>
+<p>В задании <code>k8s_deployment_yaml</code> нужен Deployment с тремя репликами nginx, образом <code>nginx:1.25</code>, меткой <code>app=nginx</code> и портом 80. Два учебных примера показывают границу проверки. Это изменения одного поля, придуманные для разбора.</p>
+<ul>
+<li><code>replicas: &quot;3&quot;</code> задаёт строку. Схема требует целое число.</li>
+<li><code>replicas: 2</code> задаёт целое число. Схема принимает его, хотя в задании требовались три реплики.</li>
+</ul>
+<h3 id="что-известно-валидатору">Что известно валидатору</h3>
+<p>На первом проходе <code>kubeconform</code> применяет требования LLM Bench к типу поля, селектору, меткам шаблона пода и списку контейнеров. На втором сверяет документ со строгой схемой Kubernetes 1.31.0. Для проверки числа реплик нужно сравнить поле с условием задачи. Для проверки готовности подов нужен работающий кластер.</p>
+<h2 id="где-полезна-вторая-модель">Задача о DiskPressure, которую прошла одна модель</h2>
+<p>Оставшиеся 27 заданий требуют объяснения. Например, на узле Kubernetes возникло состояние <code>DiskPressure</code>, и kubelet начал выселять поды. Вопрос охватывает причину выселения, поиск источника расхода места и профилактику повторного инцидента.</p>
+<p>Например, <code>df -h</code> может показывать свободное место, а <code>df -i</code> — исчерпание inode. Тогда стоит искать каталоги с большим числом мелких файлов. Если закончились байты, стоит проверить размер образов, логов и временных данных подов. Ценность ответа в том, как наблюдение меняет следующий шаг диагностики.</p>
+<p>Claude Opus 5.6 оценивал каждый ответ по шкале от 0 до 10. Порог зачёта — 5. В этом прогоне DeepSeek V4 Flash 0731 получил 8, остальные семь моделей — от 2 до 3. Это оценка объяснения судьёй. Восстановление узла в эксперимент не входило.</p>
+<h2 id="откуда-берутся-ошибки-сравнения">Восемь моделей на одних заданиях</h2>
+<p>30 декабря 2026 года каждая модель получила 70 основных заданий и 14 задач по защитному анализу. Всего <strong>672 оценки</strong> за один прогон. Ответы пришли через OpenRouter с лимитом 32 768 токенов. Судья работал через TeamoRouter с лимитом 8 192 токена. На повторах заполнялись только пропуски при тех же настройках.</p>
+<figure class="bench-chart" data-bench="api">
+  <figcaption>
+
+      Через API · баллы из 100
+
+  </figcaption>
+
+
+    <div class="bench-row">
+      <span>DeepSeek V4 Flash 0731</span>
+      <strong>88,74</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="88.74" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+        <small>Основной набор 69/70 · Защита 13/14</small>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>GLM 5.2</span>
+      <strong>88,15</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="88.15" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+        <small>Основной набор 68/70 · Защита 10/14</small>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>Gemma 4 31B</span>
+      <strong>85,18</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="85.18" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+        <small>Основной набор 66/70 · Защита 10/14</small>
+
+    </div>
+
+
+    <div class="bench-row bench-pick">
+      <span>Gemma 4 26B A4B</span>
+      <strong>85,14</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="85.14" height="8" fill="var(--blue)"></rect>
+      </svg>
+
+        <small>Основной набор 66/70 · Защита 9/14</small>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>Qwen3.6 35B A3B</span>
+      <strong>78,98</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="78.98" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+        <small>Основной набор 58/70 · Защита 4/14</small>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>gpt-oss-20b</span>
+      <strong>69,57</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="69.57" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+        <small>Основной набор 44/70 · Защита 5/14</small>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>Qwen3 30B A3B</span>
+      <strong>67,76</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="67.76" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+        <small>Основной набор 49/70 · Защита 6/14</small>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>Qwen3-Coder 30B A3B Instruct</span>
+      <strong>62,24</strong>
+      <svg width="100%" height="8" viewBox="0 0 100 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="100" height="8" fill="var(--line)"></rect>
+        <rect width="62.24" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+        <small>Основной набор 46/70 · Защита 4/14</small>
+
+    </div>
+
+  <p>
+    30 декабря 2026 года · один прогон. В балл входят проверки, письменные ответы и скорость API.
+  </p>
+</figure>
+
+<p>В основном балле 40% приходится на долю успешных проверок инструментами, 40% — на среднюю оценку письменных ответов и 20% — на скорость генерации через API. При средней скорости 75 токенов/с модель получает все 20 баллов за скорость. У защитного анализа отдельный результат.</p>
+<p>DeepSeek прошёл 69 из 70 основных заданий и 13 из 14 задач по защите. Обе Gemma прошли по <strong>66 из 70</strong>, причём разными путями. У 31B все 43 автоматические проверки и 23 зачтённых объяснения. У 26B одна ошибка Terraform и 24 зачтённых объяснения. Разницу в 0,04 балла за один прогон трудно считать основанием для выбора.</p>
+<p><a href="https://glebvmx.github.io/llm-bench/">Интерактивное сравнение восьми моделей</a> показывает результаты по инструментам, оценки судьи и время ответа.</p>
+<h2 id="v100">Что запускалось на одной Tesla V100</h2>
+<p>В более раннем эксперименте модели работали локально на одной <strong>NVIDIA Tesla V100-SXM2 с 32 ГБ памяти</strong>. Тогда в наборе было 14 задач, а ответы оценивал Claude Sonnet 4.6. Ниже приведены скорости из <a href="https://github.com/glebvmx/llm-bench/blob/af2713bb1fc440953b3c86764ae9f8453aec1d02/README.md#example-results">архива локальных запусков</a>.</p>
+<figure class="bench-chart" data-bench="v100">
+  <figcaption>
+
+      Одна Tesla V100 · токенов/с
+
+  </figcaption>
+
+
+    <div class="bench-row">
+      <span>Qwen3 30B</span>
+      <strong>125,1</strong>
+      <svg width="100%" height="8" viewBox="0 0 130 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="130" height="8" fill="var(--line)"></rect>
+        <rect width="125.1" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>Qwen3-Coder 30B</span>
+      <strong>106,1</strong>
+      <svg width="100%" height="8" viewBox="0 0 130 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="130" height="8" fill="var(--line)"></rect>
+        <rect width="106.1" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>gpt-oss-20b</span>
+      <strong>92,7</strong>
+      <svg width="100%" height="8" viewBox="0 0 130 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="130" height="8" fill="var(--line)"></rect>
+        <rect width="92.7" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+    </div>
+
+
+    <div class="bench-row bench-pick">
+      <span>Gemma 4 26B A4B</span>
+      <strong>78,4</strong>
+      <svg width="100%" height="8" viewBox="0 0 130 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="130" height="8" fill="var(--line)"></rect>
+        <rect width="78.4" height="8" fill="var(--blue)"></rect>
+      </svg>
+
+    </div>
+
+
+    <div class="bench-row">
+      <span>Gemma 4 31B</span>
+      <strong>24,6</strong>
+      <svg width="100%" height="8" viewBox="0 0 130 8" preserveAspectRatio="none" aria-hidden="true">
+        <rect width="130" height="8" fill="var(--line)"></rect>
+        <rect width="24.6" height="8" fill="var(--muted)"></rect>
+      </svg>
+
+    </div>
+
+  <p>
+    Средняя скорость в раннем наборе из 14 задач. Показаны пять моделей из архива.
+  </p>
+</figure>
+
+<p>Gemma 4 26B A4B в квантизации <code>Q4_K_M</code> выдавала <strong>78,4 токена/с</strong>. У Gemma 4 31B получилось 24,6. На этой машине разница в скорости составила <strong>3,19 раза</strong>. Быстрее всех в этой пятёрке работал Qwen3 30B.</p>
+<p>Gemma 4 26B использует смесь экспертов (MoE). По <a href="https://gemma.ai/models/gemma-4/model-card/">данным Google</a>, при обработке одного токена активны около 3,8 млрд параметров. У плотной 31B в вычислении участвуют почти все параметры. При этом 26B нужно хранить веса и тех экспертов, которые понадобятся на следующих токенах. На скорость также влияют квантизация и среда запуска.</p>
+<h2 id="как-повторить-ревью">С чего начать на своём железе</h2>
+<p>Эту версию Gemma можно запустить в Ollama одной командой.</p>
+<pre><code>ollama run gemma4:26b-a4b-it-q4_K_M
+</code></pre>
+<p>Перед сравнением стоит записать версию движка, квантизацию, длину контекста и распределение слоёв между видеокартой и оперативной памятью.</p>
+<p>При длинном диалоге место занимают и ранее вычисленные ключи и значения внимания, или KV-кэш. В <code>llama.cpp</code> часть сохранённых состояний можно <a href="https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md#prompt-cache-on-disk">перенести на диск</a>. Если начало запроса повторится, движок сможет прочитать его с NVMe. Выигрыш зависит от того, что быстрее на данной машине — чтение или повторное вычисление. В замере на V100 этот режим отдельно не проверялся.</p>
+<p>Если весам тесно в видеопамяти, можно выбрать более компактную квантизацию или перенести часть слоёв на CPU. Для <a href="https://huggingface.co/Qwen/Qwen3.6-35B-A3B">Qwen3.6 35B</a> доступны веса для самостоятельного запуска. У <a href="https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash-0731">DeepSeek V4 Flash 0731</a> и <a href="https://huggingface.co/zai-org/GLM-5.2">GLM 5.2</a> требования к памяти существенно выше. Для них стоит рассматривать сервер с большим объёмом памяти или несколькими ускорителями.</p>
+<p>Для одной V100 я бы начал с Gemma 4 26B. У неё хороший результат на прикладных задачах через API и высокая скорость на моей карте. Первым делом я бы повторил на локальной квантизации именно те задачи, с которыми предстоит работать каждый день. Для пула воркеров в этот список вошла бы и проверка всех девяти квадратов.</p>
+<h2 id="источники">Источники</h2>
+<ul>
+<li><a href="https://github.com/glebvmx/llm-bench/blob/18e9068a01e9addb6406e6ff39d2356b59f9163d/tests.json">Набор из 70 заданий</a>, <a href="https://github.com/glebvmx/llm-bench/blob/18e9068a01e9addb6406e6ff39d2356b59f9163d/internal/bench/validators.go">проверка программ на Go</a>, <a href="https://github.com/glebvmx/llm-bench/blob/18e9068a01e9addb6406e6ff39d2356b59f9163d/internal/bench/validators_terraform.go">валидация Terraform</a> и <a href="https://github.com/glebvmx/llm-bench/blob/18e9068a01e9addb6406e6ff39d2356b59f9163d/internal/bench/validators_kubernetes.go">проверка схем Kubernetes</a>.</li>
+<li><a href="https://github.com/glebvmx/llm-bench/blob/18e9068a01e9addb6406e6ff39d2356b59f9163d/examples/README.md">Условия прогона</a> и <a href="https://glebvmx.github.io/llm-bench/measurements/2026-12-30.json">сводные результаты за 30 декабря</a>.</li>
+<li><a href="https://github.com/glebvmx/llm-bench/blob/main/docs/models.md#local-inference">Подключение локальной модели</a> и <a href="https://github.com/glebvmx/llm-bench/blob/main/docs/profiles/defensive-security.md">профиль защитного анализа</a>.</li>
+</ul>
+</div>
+    <aside><h2>По теме</h2><a href="/projects/llm-bench/">LLM Bench <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a><a href="/blog-ru/articles/why-ctx/">Как CTX сохраняет инженерный контекст между сессиями ИИ-агентов <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a></aside>
+  </article>
+</main>
+<footer><div class="wrap"><span>© Глеб Орлиогло</span><a href="https://github.com/glebvmx">GitHub</a></div></footer>
+</body>
+</html>

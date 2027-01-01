@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Декодер LZ4 на Rattle — один буфер для многих блоков · Глеб Орлиогло</title>
+<meta name="description" content="В памяти остались два байта от прошлого блока. Могут ли они попасть в результат следующего вызова? Разбор decode_into, доказательства в AnTT и замеров на Ryzen 9 5900X.">
+<link rel="canonical" href="https://glebvmx.github.io/blog-ru/articles/rattle-decode-into/">
+<link rel="alternate" type="application/rss+xml" href="/blog-ru/index.xml" title="Статьи">
+<meta property="og:title" content="Декодер LZ4 на Rattle — один буфер для многих блоков">
+<meta property="og:description" content="В памяти остались два байта от прошлого блока. Могут ли они попасть в результат следующего вызова? Разбор decode_into, доказательства в AnTT и замеров на Ryzen 9 5900X.">
+<meta property="og:url" content="https://glebvmx.github.io/blog-ru/articles/rattle-decode-into/">
+<meta property="og:image" content="https://glebvmx.github.io/blog-ru/og/ru-articles-rattle-decode-into-.png">
+<link rel="icon" href="/blog-ru/favicon.svg">
+<link rel="stylesheet" href="/blog-ru/site.css">
+<script src="/blog-ru/theme.js"></script>
+
+</head>
+<body>
+<header><div class="wrap bar"><a href="/blog-ru/">Глеб Орлиогло</a><nav aria-label="Разделы"><a href="/blog-ru/index.xml">RSS</a> <a href="https://glebvmx.github.io/articles/rattle-decode-into/" lang="en">English</a> <button id="theme" hidden>Тема</button></nav></div></header>
+<main class="wrap page journal" id="main">
+<article>
+    <h1>Декодер LZ4 на Rattle — один буфер для многих блоков</h1>
+    <p class="intro">В памяти остались два байта от прошлого блока. Могут ли они попасть в результат следующего вызова? Разбор decode_into, доказательства в AnTT и замеров на Ryzen 9 5900X.</p>
+
+      <div class="byline"><a href="/about/">Глеб Орлиогло</a> · Опубликовано <time datetime="2026-12-21">21 дек. 2026 г.</time> · 5 мин чтения</div>
+
+    <div class="prose"><p><a href="https://github.com/glebvmx/rattle-rnd/releases/tag/v0.1.0">Декодер LZ4</a> на языке <a href="https://github.com/anthropics/rattle">Rattle</a> распаковал архив исходников за 90 мс с новым буфером и за 63 мс с тем же буфером, что и в прошлом вызове. Старые данные остались в памяти. Почему они не попали в результат, видно на примере двух букв.</p>
+<h2 id="две-буквы-из-прошлого-блока">Две буквы из прошлого блока</h2>
+<p>Блок <code>20 41 42</code> распаковывается в <code>AB</code>. Первый байт указывает, что следующие два байта нужно скопировать буквально. Теперь в том же буфере начинается распаковка другого, независимого блока.</p>
+
+<figure class="lz-panel">
+  <figcaption>Состояние буфера между вызовами</figcaption>
+  <div class="lz-bytes" aria-hidden="true"><b>A</b><b>B</b><span>·</span><span>·</span><span>·</span><span>·</span></div>
+  <div>После успеха · <code>end = 2</code></div>
+  <div class="lz-bytes" aria-hidden="true"><span>A</span><span>B</span><span>·</span><span>·</span><span>·</span><span>·</span></div>
+  <div>Начало нового блока · <code>end = 0</code></div>
+  <p>Байты A и B остались в памяти. Словарь нового блока пуст.</p>
+</figure>
+
+<p>Пусть новый блок начинается с <code>00 02 00</code>. Здесь нет литералов, то есть байтов для прямого копирования. Вместо них декодер сразу получает команду отступить на два байта и скопировать оттуда последовательность. Откуда взять эти два байта?</p>
+<p><a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/src/lib.rt#L288-L310">В начале каждого вызова</a> счётчик записанных байтов <code>end</code> равен нулю. Декодер допускает только смещения от 1 до <code>end</code>. Смещение 2 выходит за эту границу, и функция возвращает <code>None</code>. Длина буфера в этой проверке вообще не участвует.</p>
+<h2 id="когда-копия-становится-источником">Когда копия становится источником</h2>
+<p>Теперь те же буквы приходят в составе нового блока. В записи <code>24 41 42 02 00 50 31 32 33 34 35</code> первый байт задаёт два литерала и совпадение длиной восемь байтов.</p>
+<ol>
+<li>Декодер записывает <code>AB</code>. Теперь <code>end = 2</code>, и смещение 2 допустимо.</li>
+<li>Первая пара даёт <code>ABAB</code>. Только что записанные байты сами становятся источником. Ещё три пары дают <code>ABABABABAB</code>.</li>
+<li>Токен <code>50</code> добавляет пять последних литералов. Результат — <code>ABABABABAB12345</code>.</li>
+</ol>
+<p>Внутри <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/src/lib.rt#L185-L212">функция repeat</a> копирует сразу по 32 байта. При первом чтении в эту порцию попадают и старые данные. Из неё декодер пока учитывает только первые два байта, то есть <code>AB</code>. Теперь в начале буфера есть четыре верных байта. Следующая запись начинается сразу за ними и перезаписывает лишнее. Так префикс с верными данными растёт с двух байтов до четырёх, затем до восьми. Для совпадения остаётся взять ещё два байта.</p>
+<h2 id="что-доказано-в-antt">Что доказано в AnTT</h2>
+<p>Для функции <code>decode_into</code> система AnTT проверяет <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/docs/VERIFICATION.md">два условия на результат</a>. Первое связывает ответ с эталонной моделью блока. При успехе сравниваются первые <code>n</code> байтов, при ошибке модель и декодер должны одинаково отклонить блок. Второе условие гарантирует, что при успехе в буфере есть как минимум <code>n</code> байтов.</p>
+<p>Зачем второе условие? Если в списке всего три элемента, то и первые пять, и первые семь дадут один и тот же список. Одного равенства списков недостаточно, чтобы сравнить заявленные длины.</p>
+<p>Из обоих условий следует <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/specs/Window.antt#L236">лемма независимости</a>. Два завершившихся вызова на одном блоке с любыми инициализированными буферами либо оба возвращают ошибку, либо дают одинаковую длину и одинаковые байты результата. Содержимое за его границей может различаться.</p>
+<h2 id="как-использовать-буфер-повторно">Как использовать буфер повторно</h2>
+<p><a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/docs/API.md">Библиотека</a> принимает по одному независимому блоку LZ4 без внешнего словаря. Границы блоков определяет вызывающая программа. Для файла в формате LZ4 Frame сначала нужен разбор контейнера.</p>
+<ul>
+<li>При <code>Some(n)</code> обработать или скопировать только <code>out[..n]</code> до следующего вызова.</li>
+<li>При <code>None</code> отбросить результат. Декодер мог изменить часть буфера. Сам буфер можно сразу использовать снова.</li>
+<li>Между вызовами сохранить длину вектора. Вызов <code>clear()</code> сбрасывает её, а резервирование ёмкости само по себе не инициализирует байты.</li>
+</ul>
+<p>Для результата длиной <code>n</code> достаточно заранее инициализировать <code>n + 64</code> байта, если <code>n + 128</code> помещается в <code>usize</code> и память доступна. Запас нужен для широких записей, которые могут выйти за логическую границу результата. Меньший буфер может вырасти. У декодера нет встроенного лимита на объём распаковки.</p>
+<h2 id="как-squashfs-использует-lz4-в-ядре-linux">Как SquashFS использует LZ4 в ядре Linux</h2>
+<p>В Linux 6.18 файловая система SquashFS <a href="https://github.com/torvalds/linux/blob/v6.18/fs/squashfs/lz4_wrapper.c#L52-L67">выделяет выходной буфер</a> один раз при создании потока распаковки LZ4. Для очередного блока она передаёт этот буфер функции <code>LZ4_decompress_safe</code>. По возвращённой длине SquashFS определяет, <a href="https://github.com/torvalds/linux/blob/v6.18/fs/squashfs/lz4_wrapper.c#L111-L134">сколько байтов скопировать в страницы памяти</a>. Для строки <code>ABABABABAB12345</code> из примера выше длина равна 15. Если страница назначения доступна, SquashFS скопирует в неё ровно 15 байтов.</p>
+<p>Почему следующий блок не может сослаться на эти байты? В <a href="https://github.com/torvalds/linux/blob/v6.18/lib/lz4/lz4_decompress.c#L459-L466">декодере ядра</a> функция <code>LZ4_decompress_safe</code> выбирает режим <code>noDict</code> и передаёт адрес начала выходного буфера <code>dest</code> как нижнюю границу <code>lowPrefix</code>. Если отсчитать смещение назад от текущей позиции и <a href="https://github.com/torvalds/linux/blob/v6.18/lib/lz4/lz4_decompress.c#L287-L299">выйти за эту границу</a>, декодер вернёт ошибку. В Rattle за эту границу отвечает проверка <code>offset &lt;= end</code>. Отдельное условие <code>offset &gt;= 1</code> исключает нулевое смещение.</p>
+<p>В репозитории <code>rattle-rnd</code> для сравнения хранится <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/docs/kernel_lz4_decompress.c">копия декодера ядра на C</a>. Она побайтно совпадает с файлом из Linux 6.18.</p>
+<p>Оба эксперимента ниже проводились в пользовательском пространстве. В первом измеряли эффект повторного использования буфера в <code>rattle-rnd</code> v0.1.0. Во втором сравнивали экспериментальную версию r2 с liblz4 1.12.0. Скорость чтения SquashFS в этих экспериментах не измерялась.</p>
+<h2 id="куда-ушли-27-миллисекунд">Куда ушли 27 миллисекунд</h2>
+<p>В <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/docs/BENCHMARKS.md">замерах версии v0.1.0</a> один блок после распаковки давал 262 359 040 байтов исходного архива. На одном ядре Ryzen 9 5900X четыре режима менялись местами в каждом раунде. После прогрева осталось по 16 измерений. Чтение файла и сверка байтов проходили за пределами замера.</p>
+
+<figure class="lz-panel">
+  <figcaption>Скорость на source.tar, МБ/с</figcaption>
+
+    <div class="lz-rate"><span>Новый буфер</span><strong>2665</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill lz-base"></div></div>
+
+    <div class="lz-rate"><span>С оценкой размера</span><strong>2911</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill lz-hint"></div></div>
+
+    <div class="lz-rate"><span>Буфер с обнулением</span><strong>3120</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill lz-clear"></div></div>
+
+    <div class="lz-rate"><span>Буфер без обнуления</span><strong>4170</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill lz-reuse"></div></div>
+
+</figure>
+
+<p>С оценкой размера <code>decode_with_capacity</code> выделял новый вектор при каждом вызове. Медиана времени распаковки составила 90,13 мс. С заранее подготовленным буфером <code>decode_into</code> потребовалось 62,92 мс. На этом архиве время сократилось на <strong>30,2%</strong>, а пропускная способность выросла на <strong>43,24%</strong>.</p>
+<p>Насколько выросло время при обнулении? Когда таймер включал заполнение готового буфера нулями, медиана выросла до 84,08 мс. Разница составила 21,16 мс. В сравнении с новым вектором на время влияли также выделение памяти и работа со страницами.</p>
+<h2 id="сравнение-с-liblz4">Сравнение с liblz4</h2>
+<p>В отдельном эксперименте участвовали liblz4 1.12.0 и версия r2 с оптимизацией коротких последовательностей. В релиз v0.1.0 эта оптимизация не вошла. Шесть источников данных и три размера блока дали 18 групп по 30 пар запусков. Во всех группах медиана отношения скоростей r2 и liblz4 была меньше единицы.</p>
+<p>По <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.0/docs/measurements/pairs.csv">540 парам замеров</a> геометрическое среднее групповых медиан отношения скоростей r2 и liblz4 составило <strong>84,18%</strong>. Границы 95%-го бутстреп-интервала — от 81,52 до 87,12%.</p>
+<p>Один буфер можно использовать для целого потока блоков, если получатель успевает обработать данные до следующего вызова. Для этого достаточно передать ему срез <code>out[..n]</code>, где <code>n</code> — длина результата, которую вернул декодер. Если данные нужны дольше, их можно скопировать. Время копирования в замер 62,92 мс не входит.</p>
+</div>
+    <aside><h2>По теме</h2><a href="/blog-ru/articles/rattle-strict-lz4/">Два блока LZ4, один результат. Почему один из них неверен? <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a><a href="/blog-ru/articles/evaluating-llms/">Восемь LLM на задачах DevOps. Gemma 4 26B на одной Tesla V100 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a><a href="/engineering/">Инженерия <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a></aside>
+  </article>
+</main>
+<footer><div class="wrap"><span>© Глеб Орлиогло</span><a href="https://github.com/glebvmx">GitHub</a></div></footer>
+</body>
+</html>
