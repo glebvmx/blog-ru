@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Что такое Rattler Lang? · Глеб Орлиогло</title>
+<meta name="description" content="На примере Rattler разбираем, как сравнение двух списков может пройти после сбоя обеих команд и как воспроизвести эту ошибку без сборки компилятора.">
+<link rel="canonical" href="https://glebvmx.github.io/blog-ru/articles/what-is-rattler-lang/">
+<link rel="alternate" type="application/rss+xml" href="/blog-ru/index.xml" title="Статьи">
+<meta property="og:title" content="Что такое Rattler Lang?">
+<meta property="og:description" content="На примере Rattler разбираем, как сравнение двух списков может пройти после сбоя обеих команд и как воспроизвести эту ошибку без сборки компилятора.">
+<meta property="og:url" content="https://glebvmx.github.io/blog-ru/articles/what-is-rattler-lang/">
+
+<link rel="icon" href="/blog-ru/favicon.svg">
+<link rel="stylesheet" href="/blog-ru/site.css">
+<script src="/blog-ru/theme.js"></script>
+
+</head>
+<body>
+<header><div class="wrap bar"><a href="/blog-ru/">Глеб Орлиогло</a><nav aria-label="Разделы"><a href="/blog-ru/index.xml">RSS</a> <a href="https://glebvmx.github.io/rattler/articles/what-is-rattler-lang/" lang="en">English</a> <button id="theme" hidden>Тема</button></nav></div></header>
+<main class="wrap page journal" id="main">
+<article><h1>Что такое Rattler Lang?</h1><p class="byline">Из архива Rattler Lang. Сегодня проект называется Qedran. В статье сохранены исходные названия и результаты.</p><div class="prose"><p><a href="https://github.com/glebvmx/rattler">Rattler Lang</a> — независимо поддерживаемый исследовательский форк языка программирования Rattle от Anthropic. У Rattle знакомый разработчикам Rust синтаксис, а для контрактов и доказательств служит система AnTT. В форке сохранён исходный компилятор. Одна из задач проекта — разобраться, насколько надёжны проверки, по которым разработчик судит об успешной верификации. Показательный пример занимает несколько строк на Bash.</p>
+<h2>Как две ошибки превращаются в совпадение</h2>
+<p>Представьте, что вы повторно проверяете доказательство со спецификацией из кеша. Сначала нужно установить, совпадает ли эта спецификация с исходной. <a href="https://github.com/glebvmx/rattler/blob/c42721ab2b368a9eefe4a84ebda5738e48d09dce/rattle/bootstrap/recheck/recheck.sh#L156-L164">Скрипт повторной проверки</a> извлекает записи из двух списков, сортирует их и передаёт оба потока утилите <code>diff</code> через подстановку процессов Bash.</p>
+<p>Утилита сравнения видит только поступившие байты. По ним нельзя узнать, удалось ли обеим командам завершить работу. Допустим, предварительная проверка нашла нужное утверждение, а при подготовке обоих списков для сравнения сломалась сортировка. Тогда на вход <code>diff</code> могут прийти два пустых потока. Для утилиты они равны.</p>
+<p>В <a href="https://github.com/glebvmx/rattler/blob/c42721ab2b368a9eefe4a84ebda5738e48d09dce/experiments/01-recheck/README.md">эксперименте RND-01</a> эту ситуацию воспроизводят на искусственных данных. <a href="https://github.com/glebvmx/rattler/blob/c42721ab2b368a9eefe4a84ebda5738e48d09dce/experiments/01-recheck/candidate.patch">Предложенная правка</a> сохраняет каждый список в отдельном файле и разрешает сравнение только после успешного завершения обеих команд. Есть ещё один интересный случай. Команда успевает вывести корректный список целиком, затем завершается с кодом 27. Простая проверка размера файла пропустила бы и эту ошибку.</p>
+<h2>Как прочитать результат теста</h2>
+<p>Для проверки понадобится полная доверенная копия репозитория на <a href="https://github.com/glebvmx/rattler/tree/c42721ab2b368a9eefe4a84ebda5738e48d09dce">коммите c42721ab2</a> в изолированном окружении Linux. Установленные инструменты сверьте с <a href="https://github.com/glebvmx/rattler/blob/c42721ab2b368a9eefe4a84ebda5738e48d09dce/BUILD.md#public-checks">требованиями для публичных проверок</a>. Чтобы запустить этот отдельный тест на Go, понадобятся также Bash и Git. Из корня репозитория выполните следующие команды.</p>
+<pre><code class="language-sh">cd experiments
+GOPROXY=off GOTOOLCHAIN=local go test -count=1 -v ./01-recheck
+</code></pre>
+<p>Посмотрите, какие результаты ожидает <a href="https://github.com/glebvmx/rattler/blob/c42721ab2b368a9eefe4a84ebda5738e48d09dce/experiments/01-recheck/recheck_test.go">автор теста</a>. Обе версии принимают одинаковые списки и отклоняют изменённое утверждение или неожиданную аксиому. При имитации сбоя сортировки тест исходного скрипта проходит, <strong>когда сравнение ошибочно завершается успешно</strong>. Исправленная версия должна остановиться. В двух случаях с кодом 27 тест дополнительно проверяет, что до сравнения дело вообще не дошло.</p>
+<p>Такой результат позволяет судить об обработке ошибок в скрипте. Оба ядра проверки доказательств остаются за пределами теста. На указанном коммите правка хранится в каталоге экспериментов, а <a href="https://github.com/glebvmx/rattler/blob/c42721ab2b368a9eefe4a84ebda5738e48d09dce/UPSTREAM.md">исходные файлы компилятора</a> сохранены в первоначальном виде.</p>
+<p>Сценарий сбоя описан в <a href="https://github.com/rattlelang/rattle/commit/eb7b1d6930d766c59d5d03c401fbb6a3e289d3e5">изменении Rishi Jindal для rattlelang</a>. Исправление также вошло в <a href="https://github.com/guizo-lang/guizo/commit/9e0dd12bb3672a75c9dda541236cf1e362061f92">Guizo</a>.</p>
+</div></article>
+</main>
+<footer><div class="wrap"><span>© Глеб Орлиогло</span><a href="https://github.com/glebvmx">GitHub</a></div></footer>
+</body>
+</html>

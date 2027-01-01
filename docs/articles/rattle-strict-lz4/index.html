@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Два блока LZ4, один результат. Почему один из них неверен? · Глеб Орлиогло</title>
+<meta name="description" content="Два блока распаковываются в одни и те же 13 байт. Строгий декодер принимает только один. Разница видна, если проследить, откуда взялась вторая буква A.">
+<link rel="canonical" href="https://glebvmx.github.io/blog-ru/articles/rattle-strict-lz4/">
+<link rel="alternate" type="application/rss+xml" href="/blog-ru/index.xml" title="Статьи">
+<meta property="og:title" content="Два блока LZ4, один результат. Почему один из них неверен?">
+<meta property="og:description" content="Два блока распаковываются в одни и те же 13 байт. Строгий декодер принимает только один. Разница видна, если проследить, откуда взялась вторая буква A.">
+<meta property="og:url" content="https://glebvmx.github.io/blog-ru/articles/rattle-strict-lz4/">
+<meta property="og:image" content="https://glebvmx.github.io/blog-ru/og/ru-articles-rattle-strict-lz4-.png">
+<link rel="icon" href="/blog-ru/favicon.svg">
+<link rel="stylesheet" href="/blog-ru/site.css">
+<script src="/blog-ru/theme.js"></script>
+<link rel="stylesheet" href="/blog-ru/rattle-strict.css">
+<script src="/blog-ru/rattle-strict.js" defer></script>
+</head>
+<body>
+<header><div class="wrap bar"><a href="/blog-ru/">Глеб Орлиогло</a><nav aria-label="Разделы"><a href="/blog-ru/index.xml">RSS</a> <a href="https://glebvmx.github.io/articles/rattle-strict-lz4/" lang="en">English</a> <button id="theme" hidden>Тема</button></nav></div></header>
+<main class="wrap page journal" id="main">
+<article>
+    <h1>Два блока LZ4, один результат. Почему один из них неверен?</h1>
+    <p class="intro">Два блока распаковываются в одни и те же 13 байт. Строгий декодер принимает только один. Разница видна, если проследить, откуда взялась вторая буква A.</p>
+
+      <div class="byline"><a href="/about/">Глеб Орлиогло</a> · Опубликовано <time datetime="2026-12-28">28 дек. 2026 г.</time> · 6 мин чтения</div>
+
+    <div class="prose"><p>В первом блоке десять байт, во втором одиннадцать. Оба проходят проверку смещений. Оба дают <code>AAAAAAAABCDEF</code>. Даже если эталонный ответ известен и можно сравнить каждый байт, ошибка во втором блоке останется незамеченной.</p>
+<pre><code>13 41 01 00 50 42 43 44 45 46
+22 41 41 01 00 50 42 43 44 45 46
+</code></pre>
+<p>При <a href="https://github.com/glebvmx/rattle-rnd/issues/9#issuecomment-8132905357">проверке версии 0.1.3 для Rattle on Legs</a> мейнтейнер реестра собрал библиотеку в чистом проекте. Доказательства прошли проверку, тесты тоже. Но в карточке пакета появилась оговорка. Формальная модель не учитывает два правила, которым должен подчиняться конец блока LZ4.</p>
+<p>Как такое возможно, если корректность декодера уже доказана?</p>
+<h2 id="откуда-взялась-вторая-a">Откуда взялась вторая A</h2>
+<p>У первого токена <code>13</code> старшая цифра задаёт один литерал. Это байт <code>41</code>, буква A. Следующие два байта <code>01 00</code> задают расстояние один. Чтобы получить длину копирования, к младшей цифре токена нужно прибавить четыре. Получается семь байт.</p>
+<p>В этот момент в буфере есть только одна A. Каждая новая копия сразу становится источником следующей. После семи шагов в буфере восемь букв A.</p>
+<p>Токен <code>22</code> во втором блоке задаёт два литерала и шесть копий. За ними в обоих случаях идёт <code>50</code> и пять букв BCDEF. Из всех тринадцати позиций только вторая меняет происхождение.</p>
+<figure class="lz-panel rs-demo" lang="ru">
+  <figcaption>Сколько байт осталось до конца?</figcaption>
+  <div class="rs-legend"><span>Литерал</span><span>Копия</span></div>
+  <div data-rs-static>
+
+    <div class="rs-summary">Блок 1 · 7 + 5 = 12 · принят</div>
+    <div class="rs-cells" aria-hidden="true"><span>A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span>B</span><span>C</span><span>D</span><span>E</span><span>F</span></div>
+
+    <div class="rs-summary">Блок 2 · 6 + 5 = 11 · отклонён</div>
+    <div class="rs-cells" aria-hidden="true"><span>A</span><span>A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span class="rs-copy">A</span><span>B</span><span>C</span><span>D</span><span>E</span><span>F</span></div>
+
+  </div>
+  <div data-rs-live hidden>
+    <div class="rs-picks">
+      <button type="button" data-pair="1,5">Блок 1</button>
+      <button type="button" data-pair="2,5">Блок 2</button>
+      <button type="button" data-pair="2,6">Блок 2 + G</button>
+    </div>
+    <div data-rs-bytes class="rs-cells" aria-hidden="true"></div>
+    <div class="rs-hex" data-rs-hex></div>
+    <label><span>Букв A до копирования <b aria-hidden="true" data-rs-s></b></span>
+      <input type="range" min="1" max="4" value="1" data-rs-start>
+    </label>
+    <label><span>Литералов в конце <b aria-hidden="true" data-rs-l></b></span>
+      <input type="range" min="0" max="7" value="5" data-rs-tail>
+    </label>
+    <div class="rs-answer" role="status" aria-atomic="true">
+      <span data-rs-math></span>
+      <strong data-rs-result></strong>
+    </div>
+  </div>
+  <p>В начале результата всегда восемь букв A. Обычный декодер принимает каждый блок.</p>
+</figure>
+
+<p><a href="https://github.com/lz4/lz4/blob/364d0b18341aef3ea6f9e42f8f0b49d074bc36bf/doc/lz4_Block_format.md#end-of-block-conditions">Правила окончания блока LZ4</a> требуют, чтобы последняя последовательность содержала только литералы. Если в блоке было копирование, в конце должно остаться хотя бы пять литералов, а от начала последнего копирования до конца результата должно быть не меньше двенадцати байт.</p>
+<p>В первом блоке от начала копирования до конца остаётся 7 + 5 = 12 байт. Во втором всего 6 + 5 = 11. Достаточно заменить финальный токен <code>50</code> на <code>60</code> и дописать букву G, чтобы второй блок прошёл обе проверки. Первые восемь букв при этом останутся прежними.</p>
+<h2 id="что-гарантировало-старое-доказательство">Что гарантировало старое доказательство</h2>
+<p><a href="https://github.com/glebvmx/rattle-rnd/blob/450fb2a27efc87268895c3a9b51ef98912d0ad8b/specs/Lz4.antt">Исходная модель</a> отвечает на вопрос, какие байты получатся при разборе блока. Она требует финальную последовательность литералов, проверяет наличие входных байтов, длины и допустимость каждого смещения. Скопированная A и прочитанная A для неё равны.</p>
+<p>Обе кодировки дают один результат. Любая функция, получившая только этот результат, обязана ответить одинаково. Чтобы различить блоки, придётся сохранить хотя бы часть истории разбора.</p>
+<p>Спецификация разрешает декодеру отклонять блоки с таким окончанием. Читателю старых данных может быть важна совместимость, а тесту компрессора нужно обнаружить нарушение. Поэтому обычный <code>decode</code> и командная строка сохраняют прежнее поведение. Для независимых блоков без внешнего словаря <a href="https://github.com/glebvmx/rattle-rnd/releases/tag/v0.1.4">rattle_lz4_block 0.1.4</a> добавляет <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.4/docs/API.md">три функции</a>, которые проверяют окончание блока. Это <code>decode_strict</code>, <code>decode_strict_with_capacity</code> и <code>decode_strict_into</code>.</p>
+<h2 id="одно-число-вместо-журнала">Одно число вместо журнала</h2>
+<p>В <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.4/specs/Trace.antt">модели AnTT</a> разбор сохраняет токены, литералы, позиции, расстояния и длины копирования. Правило конца блока записано через позицию. Пусть S — начало последнего копирования, M — его длина, L — число литералов в конце, N — длина результата. Позиции отсчитываются от нуля.</p>
+<pre><code>N = S + M + L
+S + 12 ≤ N  ⇔  M + L ≥ 12
+</code></pre>
+<p>Сразу за последним копированием идут только литералы. Именно поэтому в первой строке нет других слагаемых. Теорема <code>last_match_equation</code> доказывает это равенство для полного разбора.</p>
+<p>В конце блока декодер уже знает L. Между итерациями достаточно передавать M. Длина совпадения всегда не меньше четырёх, так что ноль однозначно означает отсутствие копирования. Блок из одних литералов может быть коротким. Даже <code>00</code> допустим и даёт пустой результат. Пустой вход декодер отклоняет, поскольку в нём нет первого токена.</p>
+<p>У финального токена нет следующего за литералами совпадения. Поэтому младшие четыре бита не участвуют в проверке. Блоки <code>10 41</code> и <code>1f 41</code> оба дают одну букву A и оба допустимы.</p>
+<p>В математической модели длины складываются как натуральные числа. В <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.4/src/lib.rt#L447-L455">исполняемом коде</a> используется вычитание с проверкой границ.</p>
+<pre><code>let distance = 12usize;
+if last == 0 { return true; }
+if literals &lt; 5 { return false; }
+if literals &gt;= distance { return true; }
+last &gt;= distance - literals
+</code></pre>
+<p>До вычитания доходят только значения L от 5 до 11. Разность лежит в диапазоне от 1 до 7.</p>
+<h2 id="когда-чтение-опережает-копирование">Когда чтение опережает копирование</h2>
+<p>Для двух коротких последовательностей декодер умеет прочитать второй токен ещё до записи первого совпадения. Иногда вторая последовательность подходит для быстрого пути. Иногда её должен заново разобрать общий цикл.</p>
+<p>Пусть длины двух совпадений равны семи и шести, а в конце пять литералов. Если быстрый путь обработал обе последовательности, в переменной <code>last</code> должно остаться шесть. Если он только заглянул во вторую, нужно сохранить семь и оставить указатель на её токене. После разбора второй последовательности общий цикл запишет шесть.</p>
+<p>Ошибка в одном таком присваивании не меняет ни байта результата. Зато сохранённая семёрка превращает 11 в 12 и пропускает неправильный блок. <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.4/ci/src/lib.rt">Граничный тест</a> меняет порядок этих двух длин и заставляет декодер пройти по обоим путям.</p>
+<h2 id="доказательство-в-обе-стороны">Доказательство в обе стороны</h2>
+<p>Теорема <code>strict_equivalence</code> связывает результат строгой модели с полным разбором, у которого выполнены правила окончания.</p>
+<ul>
+<li>При успехе существует разбор всего входа, дающий именно эти байты и допустимое окончание.</li>
+<li>Если такой разбор существует, строгая модель возвращает его результат.</li>
+</ul>
+<p>Теорема <code>strict_refinement</code> гарантирует те же байты в обычном режиме при любом успехе строгого. Контракты Rattle связывают модели с вернувшимися вызовами. Текст спецификации по-прежнему интерпретирует человек. Доказательство не обещает, что операционная система выделит память под произвольный результат.</p>
+<p>У <a href="/blog-ru/articles/rattle-decode-into/">повторно используемого буфера</a> есть важная особенность. Ошибка может обнаружиться, когда все байты уже записаны. После <code>None</code> содержимое нужно отбросить. Сам буфер можно сразу передать следующему вызову.</p>
+<h2 id="что-сломалось-при-замене-12-на-11">Что сломалось при замене 12 на 11</h2>
+<p>В отдельной рабочей копии порог в исполняемой функции уменьшили на единицу. В обеих моделях осталось двенадцать. AnTT остановился на обязательстве <code>strict_tail-returns</code>.</p>
+<p>После отказа проверки Rattle не выдаёт готовую тестовую программу. Для второго эксперимента <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.4/ci/boundary_control.py">вспомогательный скрипт</a> передал тела функций и тот же граничный тест компилятору Rust с адаптерами двух операций над срезами. На исходной версии тест прошёл. После замены порога вместо <code>None</code> вернулись все тринадцать байт из начала статьи.</p>
+<h2 id="сколько-стоит-проверка">Сколько стоит проверка</h2>
+<p>На одном логическом ядре Ryzen 9 5900X испытали шесть семейств данных с блоками по 4 КиБ, 64 КиБ и 1 МиБ. Для каждой комбинации провели 18 раундов с меняющимся порядком девяти вариантов. За один замер декодер четыре раза распаковывал 64 МиБ.</p>
+<figure class="lz-panel rs-rates">
+  <figcaption>Скорость на блоках по 64 КиБ</figcaption>
+  <p>МБ/с распакованных данных, один буфер</p>
+    <div class="lz-rate"><span>LZ4_decompress_safe</span><strong>4 897</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill rs-bar-0"></div></div>
+
+    <div class="lz-rate"><span>decode_strict_into</span><strong>4 337</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill rs-bar-1"></div></div>
+
+    <div class="lz-rate"><span>decode_into</span><strong>4 299</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill rs-bar-2"></div></div>
+
+    <div class="lz-rate"><span>Разбор &#43; decode_into</span><strong>2 757</strong></div>
+    <div class="lz-track" aria-hidden="true"><div class="lz-fill rs-bar-3"></div></div>
+
+  <p>Для каждого семейства данных взята медиана времени за 18 раундов. На диаграмме показано геометрическое среднее скорости по шести семействам.</p>
+</figure>
+
+<p>По всем 18 комбинациям строгий режим с повторным использованием буфера достиг 87,54% пропускной способности liblz4. Разница во времени с обычным режимом составила 1,09% в пользу строгого. Стоит ли считать это ускорением?</p>
+<p>Контрольные программы для обычного режима версий 0.1.3 и 0.1.4 совпали побайтово. Даже между ними обнаружилась небольшая разница, а 95-процентный интервал оценки исключал ноль. Повторные замеры способны воспроизводить систематическое смещение. Приписывать выигрыш в один процент новой проверке оснований мало.</p>
+<p>Гораздо заметнее цена второго прохода. Если сначала разобрать структуру сжатого блока, а затем распаковать его обычным декодером, при повторном использовании буфера понадобится на 57,90% больше времени, чем для однопроходного строгого режима. <a href="https://github.com/glebvmx/rattle-rnd/blob/v0.1.4/docs/STRICT_LZ4.md#13-measuring-the-cost">Методика и результаты</a> позволяют пересчитать сравнение по раундам.</p>
+<p>Для теста компрессора из этого следует простое правило. Рядом с примером правильной распаковки полезно хранить вторую кодировку тех же байтов, которую проверка формата обязана отклонить. Здесь для такого теста хватило одной буквы A.</p>
+</div>
+    <aside><h2>По теме</h2><a href="/blog-ru/articles/rattle-decode-into/">Декодер LZ4 на Rattle — один буфер для многих блоков <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a><a href="/engineering/">Инженерия <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+<path d="M3 12h18m-7-7 7 7-7 7"/>
+</svg>
+</a></aside>
+  </article>
+</main>
+<footer><div class="wrap"><span>© Глеб Орлиогло</span><a href="https://github.com/glebvmx">GitHub</a></div></footer>
+</body>
+</html>

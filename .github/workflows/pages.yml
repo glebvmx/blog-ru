@@ -1,0 +1,41 @@
+name: Pages
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Validate published articles and internal assets
+        env:
+          REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REVISION"
+          test "$(find docs/articles -name index.html | wc -l)" -ge 9
+          for file in docs/index.html docs/articles/*/index.html; do
+            path="${file#docs/}"
+            url="https://glebvmx.github.io/blog-ru/${path%index.html}"
+            grep -Fq 'lang="ru"' "$file"
+            grep -Fq "<link rel=\"canonical\" href=\"$url\">" "$file"
+            grep -Fq "<loc>$url</loc>" docs/sitemap.xml
+            grep -Fq '<h1>' "$file"
+            if [[ "$file" != docs/index.html ]]; then
+              grep -Fq 'href="/blog-ru/'"${path%index.html}"'"' docs/index.html
+            fi
+            while read -r ref; do
+              path=${ref#*/blog-ru/}
+              path=${path%%[?#]*}
+              if [[ -z "$path" || "$path" == */ ]]; then path+=index.html; fi
+              test -s "docs/$path" || { echo "Missing $path in $file"; exit 1; }
+            done < <(grep -oE '(src|href)="(/|https://glebvmx.github.io/)blog-ru/[^"]*' "$file")
+          done
